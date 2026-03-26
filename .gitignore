@@ -1,0 +1,7 @@
+# Compiled binary
+DockMinimizer
+*.o
+*.dSYM/
+
+# macOS
+.DS_Store
