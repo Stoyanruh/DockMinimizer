@@ -46,7 +46,6 @@ class DockMinimizer: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     var eventTap: CFMachPort?
     private var dockPID: pid_t = -1
-    private var lastMinimizeTime: Date = .distantPast
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         DockMinimizer.shared = self
@@ -107,11 +106,27 @@ class DockMinimizer: NSObject, NSApplicationDelegate {
 
     // MARK: - Status Item
 
+    private func makeIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.controlTextColor.setStroke()
+            // Small horizontal line near the bottom — the universal "minimize" symbol
+            let path = NSBezierPath()
+            path.lineWidth = 2.0
+            path.lineCapStyle = .round
+            path.move(to: NSPoint(x: 4, y: 4))
+            path.line(to: NSPoint(x: 14, y: 4))
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true  // Adapts to light/dark menu bar
+        return image
+    }
+
     private func setupStatusItem() {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.title = "DM"
-            button.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            button.image = makeIcon()
         }
 
         let menu = NSMenu()
@@ -149,8 +164,6 @@ class DockMinimizer: NSObject, NSApplicationDelegate {
     func handleClick(at point: CGPoint) {
         guard dockPID > 0 else { return }
 
-        // Cooldown: don't minimize again within 1 second of last minimize
-        guard Date().timeIntervalSince(lastMinimizeTime) > 1.0 else { return }
 
         // Find the AX element at the click position
         let systemWide = AXUIElementCreateSystemWide()
@@ -179,6 +192,11 @@ class DockMinimizer: NSObject, NSApplicationDelegate {
 
         let frontPID = frontApp.processIdentifier
 
+        // Check if the app has any visible (non-minimized) windows RIGHT NOW,
+        // before macOS processes the click. If all windows are minimized,
+        // the user is clicking to restore — don't minimize.
+        guard hasVisibleWindows(pid: frontPID) else { return }
+
         // Delay slightly so the system processes the click first,
         // then verify the same app is still frontmost (no app switch happened)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
@@ -188,6 +206,24 @@ class DockMinimizer: NSObject, NSApplicationDelegate {
             }
             self.minimizeFrontmostWindow(pid: frontPID)
         }
+    }
+
+    // MARK: - Window State
+
+    private func hasVisibleWindows(pid: pid_t) -> Bool {
+        let appElement = AXUIElementCreateApplication(pid)
+        var windowsRef: AnyObject?
+        AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &windowsRef)
+        guard let windows = windowsRef as? [AXUIElement] else { return false }
+
+        for window in windows {
+            var minimizedRef: AnyObject?
+            AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedRef)
+            if let isMinimized = minimizedRef as? Bool, !isMinimized {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Minimize
@@ -207,7 +243,6 @@ class DockMinimizer: NSObject, NSApplicationDelegate {
         if let isMinimized = minimizedRef as? Bool, isMinimized { return }
 
         AXUIElementSetAttributeValue(frontWindow, kAXMinimizedAttribute as CFString, true as CFTypeRef)
-        lastMinimizeTime = Date()
     }
 }
 
